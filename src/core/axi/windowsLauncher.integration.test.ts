@@ -1,5 +1,6 @@
-import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { scratchDir } from "../../../tests/helpers/scratchDirs";
@@ -126,6 +127,71 @@ describe("Windows task command launchers (INF-9314 part 2)", () => {
     }
     expect(existsSync(join(AXI_BIN, "infinitary-axi.cmd"))).toBe(false);
     expect(existsSync(join(AXI_BIN, "infinitary-inbox-axi.cmd"))).toBe(false);
+  });
+
+  // Issue #2694. Git Bash rewrites a value that starts with a slash into a
+  // Windows path before curl reads it; other systems send it as given.
+  it("sends the forge command's API path, with or without its leading slash", async () => {
+    const keyFile = join(scratchDir("axi-api-path-"), "key");
+    writeFileSync(keyFile, "x-infinitary-axi-key: abc\n");
+    // The /c/... form also holds that curl still gets the header file's path rewritten.
+    const key = windows ? keyFile.replaceAll("\\", "/").replace(/^([A-Za-z]):/, "/$1") : keyFile;
+    let sent: string[] = [];
+    const server = createServer((request, response) => {
+      const chunks: Buffer[] = [];
+      request.on("data", (chunk: Buffer) => chunks.push(chunk));
+      request.on("end", () => {
+        sent = new URLSearchParams(Buffer.concat(chunks).toString("utf8")).getAll("arg");
+        response.end("0\n");
+      });
+    });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    const address = server.address();
+    if (address === null || typeof address === "string") throw new Error("no port");
+    const send = async (tool: string, args: string[]) => {
+      sent = [];
+      // The launcher reads its name after the last forward slash.
+      const child = spawn(SH, [join(AXI_BIN, tool).replaceAll("\\", "/"), ...args], {
+        env: {
+          ...process.env,
+          MSYS_NO_PATHCONV: undefined,
+          INFINITARY_AXI_ADDRESS: `127.0.0.1:${address.port}`,
+          INFINITARY_AXI_KEY: key,
+        },
+        stdio: "ignore",
+      });
+      const status = await new Promise((done, failed) => {
+        child.on("error", failed);
+        child.on("close", done);
+      });
+      expect(status, `${tool} ${args.join(" ")}`).toBe(0);
+      return sent;
+    };
+    const forge = (...args: string[]) => send("infinitary-forge-axi", ["read", ...args]);
+    try {
+      expect(await forge("--path", "/repos/o/r")).toEqual([
+        "read",
+        "--path",
+        windows ? "repos/o/r" : "/repos/o/r",
+      ]);
+      expect(await forge("--path=/repos/o/r")).toEqual([
+        "read",
+        windows ? "--path=repos/o/r" : "--path=/repos/o/r",
+      ]);
+      expect(await forge("--path", "repos/o/r")).toEqual(["read", "--path", "repos/o/r"]);
+      expect(await forge("--path", "/repos/o/r?per_page=1")).toEqual([
+        "read",
+        "--path",
+        windows ? "repos/o/r?per_page=1" : "/repos/o/r?per_page=1",
+      ]);
+      // Another command's --path names a file, which Git Bash still rewrites.
+      expect(await send("infinitary-files-axi", ["--path", "/c/notes.txt"])).toEqual([
+        "--path",
+        windows ? "C:/notes.txt" : "/c/notes.txt",
+      ]);
+    } finally {
+      await new Promise((done) => server.close(done));
+    }
   });
 
   /**
