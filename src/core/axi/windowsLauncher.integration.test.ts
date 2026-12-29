@@ -137,10 +137,12 @@ describe("Windows task command launchers (INF-9314 part 2)", () => {
     // The /c/... form also holds that curl still gets the header file's path rewritten.
     const key = windows ? keyFile.replaceAll("\\", "/").replace(/^([A-Za-z]):/, "/$1") : keyFile;
     let sent: string[] = [];
+    let header: string | string[] | undefined;
     const server = createServer((request, response) => {
       const chunks: Buffer[] = [];
       request.on("data", (chunk: Buffer) => chunks.push(chunk));
       request.on("end", () => {
+        header = request.headers["x-infinitary-axi-key"];
         sent = new URLSearchParams(Buffer.concat(chunks).toString("utf8")).getAll("arg");
         response.end("0\n");
       });
@@ -150,6 +152,7 @@ describe("Windows task command launchers (INF-9314 part 2)", () => {
     if (address === null || typeof address === "string") throw new Error("no port");
     const send = async (tool: string, args: string[]) => {
       sent = [];
+      header = undefined;
       // The launcher reads its name after the last forward slash.
       const child = spawn(SH, [join(AXI_BIN, tool).replaceAll("\\", "/"), ...args], {
         env: {
@@ -165,6 +168,7 @@ describe("Windows task command launchers (INF-9314 part 2)", () => {
         child.on("close", done);
       });
       expect(status, `${tool} ${args.join(" ")}`).toBe(0);
+      expect(header, "the key file's header").toBe("abc");
       return sent;
     };
     const forge = (...args: string[]) => send("infinitary-forge-axi", ["read", ...args]);
@@ -184,11 +188,30 @@ describe("Windows task command launchers (INF-9314 part 2)", () => {
         "--path",
         windows ? "repos/o/r?per_page=1" : "/repos/o/r?per_page=1",
       ]);
-      // Another command's --path names a file, which Git Bash still rewrites.
-      expect(await send("infinitary-files-axi", ["--path", "/c/notes.txt"])).toEqual([
-        "--path",
-        windows ? "C:/notes.txt" : "/c/notes.txt",
+      // read also takes the path as its one bare word, before or after a flag.
+      expect(await forge("/repos/o/r")).toEqual(["read", windows ? "repos/o/r" : "/repos/o/r"]);
+      expect(await forge("--fields", "default_branch", "/repos/o/r")).toEqual([
+        "read",
+        "--fields",
+        "default_branch",
+        windows ? "repos/o/r" : "/repos/o/r",
       ]);
+      // A file named to the same command, or to another, is still rewritten.
+      const write = ["write", "--method", "POST", "--path", "/repos/o/r/issues"];
+      expect(
+        await send("infinitary-forge-axi", [...write, "--body-file", "/c/body.json"]),
+      ).toEqual([
+        "write",
+        "--method",
+        "POST",
+        "--path",
+        windows ? "repos/o/r/issues" : "/repos/o/r/issues",
+        "--body-file",
+        windows ? "C:/body.json" : "/c/body.json",
+      ]);
+      expect(await send("infinitary-feedback-axi", ["draft", "--body-file", "/c/notes.md"])).toEqual(
+        ["draft", "--body-file", windows ? "C:/notes.md" : "/c/notes.md"],
+      );
     } finally {
       await new Promise((done) => server.close(done));
     }
