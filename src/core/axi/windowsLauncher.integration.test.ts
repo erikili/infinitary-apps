@@ -198,20 +198,20 @@ describe("Windows task command launchers (INF-9314 part 2)", () => {
       ]);
       // A file named to the same command, or to another, is still rewritten.
       const write = ["write", "--method", "POST", "--path", "/repos/o/r/issues"];
-      expect(
-        await send("infinitary-forge-axi", [...write, "--body-file", "/c/body.json"]),
-      ).toEqual([
-        "write",
-        "--method",
-        "POST",
-        "--path",
-        windows ? "repos/o/r/issues" : "/repos/o/r/issues",
-        "--body-file",
-        windows ? "C:/body.json" : "/c/body.json",
-      ]);
-      expect(await send("infinitary-feedback-axi", ["draft", "--body-file", "/c/notes.md"])).toEqual(
-        ["draft", "--body-file", windows ? "C:/notes.md" : "/c/notes.md"],
+      expect(await send("infinitary-forge-axi", [...write, "--body-file", "/c/body.json"])).toEqual(
+        [
+          "write",
+          "--method",
+          "POST",
+          "--path",
+          windows ? "repos/o/r/issues" : "/repos/o/r/issues",
+          "--body-file",
+          windows ? "C:/body.json" : "/c/body.json",
+        ],
       );
+      expect(
+        await send("infinitary-feedback-axi", ["draft", "--body-file", "/c/notes.md"]),
+      ).toEqual(["draft", "--body-file", windows ? "C:/notes.md" : "/c/notes.md"]);
     } finally {
       await new Promise((done) => server.close(done));
     }
