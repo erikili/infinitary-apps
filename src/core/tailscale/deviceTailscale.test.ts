@@ -274,21 +274,24 @@ describe("DeviceTailscaleHub", () => {
 
   /** A hub whose computers answer a read of their status only once the test says so. */
   function heldHub(devices: DeviceView[], windowOpen: (id: string) => boolean) {
-    const held = Promise.withResolvers<TailscaleStatus>();
+    let release: (status: TailscaleStatus) => void = () => {};
+    const held = new Promise<TailscaleStatus>((resolve) => {
+      release = resolve;
+    });
     const hub = new DeviceTailscaleHub({
       devices: () => devices,
       work: {
-        ask: async () => held.promise,
+        ask: async () => held,
         inReach: (id) => devices.some((device) => device.id === id && device.kind !== "view"),
         version: () => VERSION_WITH_TAILNET,
         viewSupports: () => true,
       },
       hasView: windowOpen,
-      viewWindows: { ask: async () => ({ result: await held.promise }) },
+      viewWindows: { ask: async () => ({ result: await held }) },
       emit: () => {},
     });
     const answer = async (status: TailscaleStatus) => {
-      held.resolve(status);
+      release(status);
       await new Promise((next) => setImmediate(next));
     };
     return { hub, answer };
@@ -300,10 +303,7 @@ describe("DeviceTailscaleHub", () => {
   ])(
     "keeps a status that arrived while its $route was still answering an earlier read",
     async ({ kind, window }) => {
-      const { hub, answer } = heldHub(
-        [makeDevice({ id: "air", name: "Air", kind })],
-        () => window,
-      );
+      const { hub, answer } = heldHub([makeDevice({ id: "air", name: "Air", kind })], () => window);
       const report = (status: TailscaleStatus) =>
         window ? hub.reportedFromView("air", status) : hub.reportedFromWork("air", status);
       report({ ...OFF, available: false });
