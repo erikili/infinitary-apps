@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { REMOTE_ACCESS_DISABLED } from "@shared/managedPolicy";
 import type { TailscaleCaller, TailscaleStatus } from "@shared/tailscale";
 import type { DialOptions } from "../devices/dial";
-import { resolveTailscaleBinary, type TailscaleBinaryLocation, tailscaleBinaryNow } from "./binary";
+import { resolveTailscaleBinary, type TailscaleBinaryLocation } from "./binary";
 import {
   dialTailscaleProxy,
   listenTailscaleProxy,
@@ -177,12 +177,13 @@ export function createClientTailscaleDialer(
         );
       }
     }
-    if (!tailscaleBinaryNow(binaryPath)) {
-      throw new Error("Built-in Tailscale helper is not available on this computer.");
-    }
     if (options.remoteAccessDisabled?.()) throw new Error(REMOTE_ACCESS_DISABLED);
     const ts = ensureService();
     await ts.ensureStarted();
+    // Only a new helper needs the program: one already running serves on while an update replaces it.
+    if (!ts.status().available) {
+      throw new Error("Built-in Tailscale helper is not available on this computer.");
+    }
     return viaOwn(ts);
   };
 

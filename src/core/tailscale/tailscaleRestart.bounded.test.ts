@@ -346,13 +346,29 @@ describe("built-in Tailscale whose helper is written after the app started", () 
   });
 
   /** The first mate's computer as its app starts, with the switch as it was left. */
-  function startedHome(app: ReturnType<typeof installedApp>, on: boolean) {
+  function startedHome(
+    app: ReturnType<typeof installedApp>,
+    on: boolean,
+    {
+      policy = { current: () => UNMANAGED, subscribe: () => () => {} },
+      lookedFor = () => {},
+    }: {
+      policy?: Parameters<typeof startHomeTailscale>[0]["policy"];
+      lookedFor?: () => void;
+    } = {},
+  ) {
     const userData = scratchDir("tailscale-late-home-");
     writeTailscaleEnabledFile(userData, on);
     const { tailscale } = startHomeTailscale({
-      policy: { current: () => UNMANAGED, subscribe: () => () => {} },
+      policy,
       paths: { userData },
-      host: { app: app.location },
+      // Read once for every look for the helper.
+      host: {
+        get app() {
+          lookedFor();
+          return app.location;
+        },
+      },
       devices: { port: 47623, offerTailscale: () => {}, notifyAddressesChanged: () => {} },
       computerName: () => "Studio",
       emit: () => {},
@@ -374,7 +390,10 @@ describe("built-in Tailscale whose helper is written after the app started", () 
     expect(running()).toHaveLength(1);
   });
 
-  it("runs it on a controlling or work computer without the app starting again", async () => {
+  it.each([
+    ["a controlling computer", false],
+    ["a computer that runs work", true],
+  ])("runs it on %s without the app starting again", async (_computer, work) => {
     const app = installedApp();
     const userDataDir = scratchDir("tailscale-late-client-");
     writeTailscaleEnabledFile(userDataDir, true);
@@ -382,6 +401,7 @@ describe("built-in Tailscale whose helper is written after the app started", () 
       userDataDir,
       binaryLocation: app.location,
       computerName: () => "Studio",
+      preferExistingProxy: work,
     });
     closers.push(() => dialer.close());
     await dialer.startIfEnabled();
@@ -409,15 +429,48 @@ describe("built-in Tailscale whose helper is written after the app started", () 
     expect(running()).toHaveLength(1);
   });
 
-  it("starts nothing for a helper that stays missing, and turning off ends the wait", async () => {
-    const tailscale = startedHome(installedApp(), true);
-    await pass(10 * 60_000);
-    expect(tailscale.status()).toMatchObject({ available: false, state: "error" });
-    expect(helpers).toHaveLength(0);
+  it.each(["turning it off", "denying remote access"] as const)(
+    "looks for a missing helper only after each retry wait, until %s ends the wait",
+    async (ending) => {
+      const app = installedApp();
+      const began = performance.now();
+      const looks: number[] = [];
+      let policy = UNMANAGED;
+      let policyChanged = () => {};
+      const tailscale = startedHome(app, true, {
+        policy: {
+          current: () => policy,
+          subscribe: (listener) => {
+            policyChanged = () => listener(policy);
+            return () => {};
+          },
+        },
+        lookedFor: () => looks.push(performance.now() - began),
+      });
+      await pass(3 * 60_000);
+      // The waits of 1, 2, 5, 15 and 30 seconds, then a minute each.
+      expect([...new Set(looks)]).toEqual([
+        0, 1_000, 3_000, 8_000, 23_000, 53_000, 113_000, 173_000,
+      ]);
+      expect(helpers).toHaveLength(0);
 
-    await tailscale.setEnabled(false);
-    await settle();
-    expect(tailscale.status().state).toBe("off");
-    expect(vi.getTimerCount()).toBe(0);
-  });
+      if (ending === "turning it off") await tailscale.setEnabled(false);
+      else {
+        policy = {
+          ...UNMANAGED,
+          effective: { ...UNMANAGED.effective, disableRemoteAccess: true },
+        };
+        policyChanged();
+      }
+      await settle();
+      // The wait itself is cancelled, not only refused when it ends.
+      expect(vi.getTimerCount()).toBe(0);
+      const looked = looks.length;
+      app.writeHelper();
+      await pass(10 * 60_000);
+      expect(looks).toHaveLength(looked);
+      expect(helpers).toHaveLength(0);
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
 });

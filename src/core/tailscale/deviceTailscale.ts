@@ -84,6 +84,17 @@ export class DeviceTailscaleHub {
     return out;
   }
 
+  /**
+   * `list` for a person looking at the rows. A switch that is off without its helper is disabled and
+   * nothing on that computer reports again, so each such computer is asked for its status.
+   */
+  read(): DeviceTailscale[] {
+    for (const [id, status] of this.statuses) {
+      if (!status.enabled && !status.available) void this.refreshStatus(id);
+    }
+    return this.list();
+  }
+
   reportedFromView(id: string, status: TailscaleStatus, network?: ComputerNetwork): void {
     const device = this.options.devices().find((d) => d.id === id);
     if (!device || isPhone(device)) return;
@@ -170,6 +181,26 @@ export class DeviceTailscaleHub {
       "inf:tailscale:logout",
       [],
     );
+  }
+
+  private async refreshStatus(deviceId: string): Promise<void> {
+    const device = this.options.devices().find((d) => d.id === deviceId);
+    if (!device) return;
+    if (!this.viewSupports(deviceId)) {
+      if (this.workSupports(deviceId)) await this.refreshWorkStatus(deviceId);
+      return;
+    }
+    try {
+      const { result } = await this.options.viewWindows.ask(
+        { deviceId, name: device.name },
+        "inf:devices:local-tailscale:get",
+        [],
+      );
+      this.viewOwned.add(deviceId);
+      this.record(deviceId, result);
+    } catch {
+      // The window may have closed or not answered; its row stays as it was.
+    }
   }
 
   private async refreshWorkStatus(deviceId: string): Promise<void> {

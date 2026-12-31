@@ -226,4 +226,49 @@ describe("DeviceTailscaleHub", () => {
     hub.devicesChanged();
     expect(hub.list()).toEqual([]);
   });
+
+  // An update on Windows can start a computer's app before its installer has written the helper.
+  it("asks again for a switch that was off without its helper when Settings reads the rows", async () => {
+    const devices: DeviceView[] = [
+      makeDevice({ id: "work-1", name: "Linux Box", kind: "work" }),
+      makeDevice({ id: "view-1", name: "Air", kind: "view" }),
+    ];
+    const missing: TailscaleStatus = { ...OFF, available: false };
+    const workAsk = vi.fn(async () => OFF);
+    const viewAsk = vi.fn(async () => ({ result: OFF }));
+    const emitted: DeviceTailscale[][] = [];
+    const hub = new DeviceTailscaleHub({
+      devices: () => devices,
+      work: {
+        ask: workAsk,
+        inReach: (id) => id === "work-1",
+        version: (id) => (id === "work-1" ? VERSION_WITH_TAILNET : undefined),
+        viewSupports: (id) => id === "view-1",
+      },
+      hasView: (id) => id === "view-1",
+      viewWindows: { ask: viewAsk },
+      emit: (_channel, payload) => emitted.push(payload as DeviceTailscale[]),
+    });
+    hub.reportedFromWork("work-1", missing);
+    hub.reportedFromView("view-1", missing);
+
+    hub.read();
+    await vi.waitFor(() =>
+      expect(emitted.at(-1)).toEqual([
+        { deviceId: "work-1", status: OFF },
+        { deviceId: "view-1", status: OFF },
+      ]),
+    );
+    expect(workAsk).toHaveBeenCalledWith("work-1", "inf:tailscale:status", []);
+    expect(viewAsk).toHaveBeenCalledWith(
+      { deviceId: "view-1", name: "Air" },
+      "inf:devices:local-tailscale:get",
+      [],
+    );
+
+    // A row that has its helper is not asked about again.
+    hub.read();
+    expect(workAsk).toHaveBeenCalledTimes(1);
+    expect(viewAsk).toHaveBeenCalledTimes(1);
+  });
 });
