@@ -429,6 +429,25 @@ describe("built-in Tailscale whose helper is written after the app started", () 
     expect(running()).toHaveLength(1);
   });
 
+  // A window's and a work computer's dial is refused while the status says there is no helper.
+  it("counts a helper written while it was being switched on as there from that start", async () => {
+    spawned.spawn = () => {
+      const helper = new Helper(() => false);
+      helpers.push(helper);
+      return helper;
+    };
+    const app = installedApp();
+    const tailscale = startedHome(app, false);
+    // Lands between the look that publishes the switch and the look that runs the helper.
+    tailscale.subscribe((status) => {
+      if (status.state === "starting") app.writeHelper();
+    });
+    void tailscale.setEnabled(true).catch(() => {});
+    await settle();
+    expect(running()).toHaveLength(1);
+    expect(tailscale.status()).toMatchObject({ available: true, state: "starting" });
+  });
+
   it.each(["turning it off", "denying remote access"] as const)(
     "looks for a missing helper only after each retry wait, until %s ends the wait",
     async (ending) => {

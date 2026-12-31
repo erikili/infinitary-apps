@@ -190,12 +190,15 @@ export class DeviceTailscaleHub {
       if (this.workSupports(deviceId)) await this.refreshWorkStatus(deviceId);
       return;
     }
+    const asked = this.statuses.get(deviceId);
     try {
       const { result } = await this.options.viewWindows.ask(
         { deviceId, name: device.name },
         "inf:devices:local-tailscale:get",
         [],
       );
+      // A report, a switch or a closed window since the question is newer than this answer.
+      if (!this.viewSupports(deviceId) || this.statuses.get(deviceId) !== asked) return;
       this.viewOwned.add(deviceId);
       this.record(deviceId, result);
     } catch {
@@ -204,9 +207,10 @@ export class DeviceTailscaleHub {
   }
 
   private async refreshWorkStatus(deviceId: string): Promise<void> {
+    const asked = this.statuses.get(deviceId);
     try {
       const raw = await this.options.work.ask(deviceId, "inf:tailscale:status", []);
-      if (this.options.hasView(deviceId)) return;
+      if (this.options.hasView(deviceId) || this.statuses.get(deviceId) !== asked) return;
       this.record(deviceId, raw);
     } catch {
       // Work helper may have disconnected or not answered; keep state clean.

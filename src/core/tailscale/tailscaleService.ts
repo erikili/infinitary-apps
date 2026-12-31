@@ -729,8 +729,10 @@ export class TailscaleService {
     if (this.closing || !this.current.enabled || this.options.remoteAccessDisabled?.()) return;
 
     const binary = tailscaleBinaryNow(this.options.binaryPath);
+    // The look that picks the program answers for it: an earlier look may have missed it, and a
+    // caller refuses a helper the status calls unavailable.
+    this.updateStatus({ ...this.current, available: binary !== null });
     if (!binary) {
-      this.updateStatus({ ...this.current, available: false });
       this.helperDown();
       return;
     }

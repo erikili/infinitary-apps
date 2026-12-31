@@ -271,4 +271,64 @@ describe("DeviceTailscaleHub", () => {
     expect(workAsk).toHaveBeenCalledTimes(1);
     expect(viewAsk).toHaveBeenCalledTimes(1);
   });
+
+  /** A hub whose computers answer a read of their status only once the test says so. */
+  function heldHub(devices: DeviceView[], windowOpen: (id: string) => boolean) {
+    const held = Promise.withResolvers<TailscaleStatus>();
+    const hub = new DeviceTailscaleHub({
+      devices: () => devices,
+      work: {
+        ask: async () => held.promise,
+        inReach: (id) => devices.some((device) => device.id === id && device.kind !== "view"),
+        version: () => VERSION_WITH_TAILNET,
+        viewSupports: () => true,
+      },
+      hasView: windowOpen,
+      viewWindows: { ask: async () => ({ result: await held.promise }) },
+      emit: () => {},
+    });
+    const answer = async (status: TailscaleStatus) => {
+      held.resolve(status);
+      await new Promise((next) => setImmediate(next));
+    };
+    return { hub, answer };
+  }
+
+  it.each([
+    { route: "window", kind: "view" as const, window: true },
+    { route: "work helper", kind: "work" as const, window: false },
+  ])(
+    "keeps a status that arrived while its $route was still answering an earlier read",
+    async ({ kind, window }) => {
+      const { hub, answer } = heldHub(
+        [makeDevice({ id: "air", name: "Air", kind })],
+        () => window,
+      );
+      const report = (status: TailscaleStatus) =>
+        window ? hub.reportedFromView("air", status) : hub.reportedFromWork("air", status);
+      report({ ...OFF, available: false });
+      hub.read();
+
+      report(RUNNING);
+      await answer(OFF);
+      expect(hub.list()).toEqual([{ deviceId: "air", status: RUNNING }]);
+    },
+  );
+
+  it("does not take the answer of a window that has closed since the read", async () => {
+    let open = false;
+    const missing: TailscaleStatus = { ...OFF, available: false };
+    const { hub, answer } = heldHub(
+      [makeDevice({ id: "mac-1", name: "Studio", kind: "mac" })],
+      () => open,
+    );
+    hub.reportedFromWork("mac-1", missing);
+    open = true;
+    hub.read();
+
+    open = false;
+    hub.devicesChanged();
+    await answer(RUNNING);
+    expect(hub.list()).toEqual([{ deviceId: "mac-1", status: missing }]);
+  });
 });
