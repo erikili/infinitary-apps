@@ -1,8 +1,13 @@
 import { EventEmitter } from "node:events";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { PassThrough } from "node:stream";
+import { UNMANAGED } from "@shared/managedPolicy";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { scratchDir } from "../../../tests/helpers/scratchDirs";
-import { TailscaleService } from "./tailscaleService";
+import { createClientTailscaleDialer } from "./clientDialer";
+import { startHomeTailscale } from "./homeTailscale";
+import { TailscaleService, writeTailscaleEnabledFile } from "./tailscaleService";
 
 /**
  * Formal verification (bounded check), from INF-19708's goal: a person away
@@ -298,5 +303,121 @@ describe("built-in Tailscale's helper over every order of events (bounded check)
     spawned.spawn = spawn;
     await pass(1_000);
     expect(computer.service.status().state).toBe("running");
+  });
+});
+
+/** An installed app's resources folder, and the writing of the helper into it, as an installer does. */
+function installedApp() {
+  const resourcesDir = scratchDir("tailscale-late-app-");
+  const arch = process.arch === "arm64" ? "arm64" : "x64";
+  const folder = join(resourcesDir, "tailscale", `${process.platform}-${arch}`);
+  const name = process.platform === "win32" ? "infinitary-tailscale.exe" : "infinitary-tailscale";
+  return {
+    location: { packaged: true, resourcesDir },
+    writeHelper: () => {
+      mkdirSync(folder, { recursive: true });
+      writeFileSync(join(folder, name), "", { mode: 0o755 });
+    },
+  };
+}
+
+// An update on Windows can start the app before its installer has written the helper.
+describe("built-in Tailscale whose helper is written after the app started", () => {
+  const helpers: Helper[] = [];
+  const running = () => helpers.filter((helper) => helper.alive && !helper.told);
+  const closers: (() => Promise<void>)[] = [];
+
+  beforeEach(() => {
+    helpers.length = 0;
+    spawned.spawn = () => {
+      const helper = new Helper(() => true);
+      helpers.push(helper);
+      return helper;
+    };
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "performance"],
+    });
+  });
+  afterEach(async () => {
+    const closing = closers.splice(0).map((close) => close());
+    await pass(STOP_MS);
+    await Promise.all(closing);
+    vi.useRealTimers();
+  });
+
+  /** The first mate's computer as its app starts, with the switch as it was left. */
+  function startedHome(app: ReturnType<typeof installedApp>, on: boolean) {
+    const userData = scratchDir("tailscale-late-home-");
+    writeTailscaleEnabledFile(userData, on);
+    const { tailscale } = startHomeTailscale({
+      policy: { current: () => UNMANAGED, subscribe: () => () => {} },
+      paths: { userData },
+      host: { app: app.location },
+      devices: { port: 47623, offerTailscale: () => {}, notifyAddressesChanged: () => {} },
+      computerName: () => "Studio",
+      emit: () => {},
+    });
+    closers.push(() => tailscale.close());
+    return tailscale;
+  }
+
+  it("runs it on the first mate's computer without the app starting again", async () => {
+    const app = installedApp();
+    const tailscale = startedHome(app, true);
+    await pass(14_000);
+    expect(tailscale.status()).toMatchObject({ available: false, state: "error" });
+    expect(helpers).toHaveLength(0);
+
+    app.writeHelper();
+    await pass(60_000);
+    expect(tailscale.status()).toMatchObject({ available: true, state: "running" });
+    expect(running()).toHaveLength(1);
+  });
+
+  it("runs it on a controlling or work computer without the app starting again", async () => {
+    const app = installedApp();
+    const userDataDir = scratchDir("tailscale-late-client-");
+    writeTailscaleEnabledFile(userDataDir, true);
+    const dialer = createClientTailscaleDialer({
+      userDataDir,
+      binaryLocation: app.location,
+      computerName: () => "Studio",
+    });
+    closers.push(() => dialer.close());
+    await dialer.startIfEnabled();
+    await pass(14_000);
+    expect(helpers).toHaveLength(0);
+
+    app.writeHelper();
+    await pass(60_000);
+    expect(dialer.status()).toMatchObject({ available: true, state: "running" });
+    expect(running()).toHaveLength(1);
+  });
+
+  it("lets a switch that was off be turned on once the helper is there", async () => {
+    const app = installedApp();
+    const tailscale = startedHome(app, false);
+    await pass(14_000);
+    expect(tailscale.status()).toMatchObject({ available: false, state: "off" });
+
+    app.writeHelper();
+    // Settings reads this when it opens, and its switch stays disabled while unavailable.
+    expect(tailscale.status()).toMatchObject({ available: true, state: "off" });
+    await tailscale.setEnabled(true);
+    await settle();
+    expect(tailscale.status().state).toBe("running");
+    expect(running()).toHaveLength(1);
+  });
+
+  it("starts nothing for a helper that stays missing, and turning off ends the wait", async () => {
+    const tailscale = startedHome(installedApp(), true);
+    await pass(10 * 60_000);
+    expect(tailscale.status()).toMatchObject({ available: false, state: "error" });
+    expect(helpers).toHaveLength(0);
+
+    await tailscale.setEnabled(false);
+    await settle();
+    expect(tailscale.status().state).toBe("off");
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

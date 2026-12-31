@@ -5,7 +5,11 @@ import { join } from "node:path";
 import { REMOTE_ACCESS_DISABLED } from "@shared/managedPolicy";
 import type { TailscaleCaller, TailscaleStatus } from "@shared/tailscale";
 import type { DialOptions } from "../devices/dial";
-import { resolveTailscaleBinary, type TailscaleBinaryLocation } from "./binary";
+import {
+  resolveTailscaleBinary,
+  type TailscaleBinaryLocation,
+  tailscaleBinaryNow,
+} from "./binary";
 import {
   dialTailscaleProxy,
   listenTailscaleProxy,
@@ -114,11 +118,12 @@ export function createClientTailscaleDialer(
 ): ClientTailscaleDialer {
   const role: TailscaleOwnerRole = options.preferExistingProxy ? "work" : "window";
   const checkEnabled = options.isEnabled ?? (() => readTailscaleEnabledFile(options.userDataDir));
+  const { binaryLocation } = options;
   const binaryPath =
     options.binaryPath !== undefined
       ? options.binaryPath
-      : options.binaryLocation
-        ? resolveTailscaleBinary(options.binaryLocation)
+      : binaryLocation
+        ? () => resolveTailscaleBinary(binaryLocation)
         : null;
 
   let service: TailscaleService | null = null;
@@ -176,7 +181,7 @@ export function createClientTailscaleDialer(
         );
       }
     }
-    if (!binaryPath) {
+    if (!tailscaleBinaryNow(binaryPath)) {
       throw new Error("Built-in Tailscale helper is not available on this computer.");
     }
     if (options.remoteAccessDisabled?.()) throw new Error(REMOTE_ACCESS_DISABLED);
