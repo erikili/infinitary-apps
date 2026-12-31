@@ -5,11 +5,7 @@ import { join } from "node:path";
 import { REMOTE_ACCESS_DISABLED } from "@shared/managedPolicy";
 import type { TailscaleCaller, TailscaleStatus } from "@shared/tailscale";
 import type { DialOptions } from "../devices/dial";
-import {
-  resolveTailscaleBinary,
-  type TailscaleBinaryLocation,
-  tailscaleBinaryNow,
-} from "./binary";
+import { resolveTailscaleBinary, type TailscaleBinaryLocation, tailscaleBinaryNow } from "./binary";
 import {
   dialTailscaleProxy,
   listenTailscaleProxy,
